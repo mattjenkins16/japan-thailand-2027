@@ -958,6 +958,11 @@ body.dark #map { background: #0F0D0B; }
 .map-legend-line.dashed { border-top-style: dotted; }
 button.map-stop { width: 100%; text-align: left; font-family: var(--font-body); }
 .route-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 10px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--ink); font-family: var(--font-body); text-align: left; cursor: pointer; }
+.route-leg, .step-leg { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; font-size: 13px; color: var(--ink2); text-decoration: none; }
+.route-leg { margin-left: 22px; padding: 4px 10px 4px 25px; border-left: 2px dotted var(--ink3); }
+.leg-go { flex: none; font-weight: 600; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.step-legs { margin-top: 14px; }
+.step-legs-head { font-size: 12px; color: var(--ink2); }
 .route-row.active { background: var(--bg2); border-radius: 12px; }
 .route-row.unplaced { cursor: default; opacity: 0.75; }
 .route-num { flex: 0 0 26px; height: 26px; border-radius: 50%; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; }
@@ -2052,6 +2057,32 @@ function directionsUrl(step) {
   return `https://www.google.com/maps/dir/?api=1&destination=${step.lat},${step.lng}&travelmode=${mode}`;
 }
 
+// Google Maps links from the previous stop to this one. Splits where one search can't cover the trip, such as a train then a taxi.
+function legLinks(i) {
+  const s = mapSteps[i], prev = mapSteps[i - 1], groups = [];
+  (s.legs || []).forEach(l => {
+    const kind = l.mode === 'car' || l.mode === 'flight' ? l.mode : 'public', last = groups[groups.length - 1];
+    const boatChange = last && l.mode === 'boat' && last.legs[last.legs.length - 1].mode === 'boat'; // hotel boat, then river boat
+    if (last && last.kind === kind && !boatChange) last.legs.push(l); else groups.push({ kind, legs: [l] });
+  });
+  const at = p => p.map(n => n.toFixed(5)).join(',');
+  return groups.map((g, n) => {
+    const text = travelText(g.legs);
+    if (g.kind === 'flight') return { text };
+    const from = n === 0 && prev ? [prev.lat, prev.lng] : decodeLine(g.legs[0].line)[0];
+    const to = n === groups.length - 1 ? [s.lat, s.lng] : decodeLine(g.legs[g.legs.length - 1].line).pop();
+    const mode = g.kind === 'car' ? 'driving' : g.legs.every(l => l.mode === 'walk') ? 'walking' : 'transit';
+    const via = mode !== 'transit' ? g.legs.slice(0, -1).map(l => at(decodeLine(l.line).pop())).join('|') : '';
+    return { text, url: `https://www.google.com/maps/dir/?api=1&origin=${at(from)}&destination=${at(to)}${via ? '&waypoints=' + encodeURIComponent(via) : ''}&travelmode=${mode}` };
+  });
+}
+function legLinksHtml(i, cls, lead) {
+  const prev = mapSteps[i - 1], s = mapSteps[i];
+  return legLinks(i).map(l => l.url
+    ? `<a class="${cls}" href="${l.url}" target="_blank" rel="noopener" aria-label="${l.text}${prev ? ' from ' + prev.place : ''} to ${s.place}, open in Google Maps"><span>${lead}${l.text}</span><span class="leg-go">Google Maps ↗</span></a>`
+    : `<div class="${cls}"><span>${l.text}</span></div>`).join('');
+}
+
 function distanceText(m) { return m < 950 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(m < 9500 ? 1 : 0)} km`; }
 
 // ---- Base map: OpenFreeMap needs no API key. Falls back to plain OpenStreetMap images. ----
@@ -2171,9 +2202,10 @@ function renderStepCard() {
     ${meta ? `<div class="step-meta">${meta}</div>` : ''}
     <div class="step-actions">
       <button type="button" id="step-prev" ${mapStep === 0 ? 'disabled' : ''}>Previous</button>
-      <a href="${directionsUrl(s)}" target="_blank" rel="noopener">Directions</a>
+      <a href="${directionsUrl(s)}" target="_blank" rel="noopener" aria-label="Directions from where you are now, open in Google Maps">Directions</a>
       <button type="button" id="step-next" ${mapStep === mapSteps.length - 1 ? 'disabled' : ''}>Next</button>
-    </div>`;
+    </div>
+    ${mapStep && legLinks(mapStep).some(l => l.url) ? `<div class="step-legs"><div class="step-legs-head">Or start from ${mapSteps[mapStep - 1].place}</div>${legLinksHtml(mapStep, 'step-leg', '')}</div>` : ''}`;
   $('#step-prev').onclick = () => goToStep(mapStep - 1, true);
   $('#step-next').onclick = () => goToStep(mapStep + 1, true);
 }
@@ -2217,19 +2249,22 @@ function buildMapStops() {
     </button>`;
   let html = '';
   const startStep = day.mapStart ? 0 : -1;
+  let gap = false; // an event with no set place sits between two stops
+  const link = i => { const lead = gap && mapSteps[i - 1] ? `From ${mapSteps[i - 1].place}: ` : ''; gap = false; return legLinksHtml(i, 'route-leg', lead); };
   if (startStep === 0) html += row(0, 'Start', day.mapStart.place, 'Your hotel');
   day.events.forEach((ev, e) => {
     const i = mapSteps.findIndex(s => s.events && s.events.includes(e));
     if (i < 0) {
+      gap = true;
       html += `<div class="route-row unplaced"><span class="route-num">–</span><span class="route-body"><span class="route-title">${ev.title}</span><span class="route-sub">No set place yet</span></span><span class="route-time">${ev.time}</span></div>`;
     } else {
       const s = mapSteps[i];
-      const travel = s.events[0] === e ? travelText(s.legs) : '';
-      html += row(i, ev.time, ev.title, travel || s.place);
+      if (s.events[0] === e) html += link(i);
+      html += row(i, ev.time, ev.title, s.place + (s.approx ? ' · approximate spot' : ''));
     }
   });
-  if (day.mapEnd) html += row(mapSteps.length - 1, 'End', 'Back to ' + day.mapEnd.place, travelText(day.mapEnd.legs));
-  container.innerHTML = html + '<p class="map-note">Walking times are estimates. Dashed lines show trains, boats and flights as direct lines, so use Directions for platforms and live times.</p>';
+  if (day.mapEnd) html += link(mapSteps.length - 1) + row(mapSteps.length - 1, 'End', 'Back to ' + day.mapEnd.place, 'Your hotel');
+  container.innerHTML = html + '<p class="map-note">Walking times are estimates. Dashed lines show trains, boats and flights as direct lines, so open Google Maps for platforms and times. It starts with trains leaving now, so change the departure time when planning ahead.</p>';
   $$('.route-row[data-step]').forEach(el => el.addEventListener('click', () => {
     goToStep(+el.dataset.step, true);
     $('#map').scrollIntoView({ behavior: 'smooth', block: 'start' });
