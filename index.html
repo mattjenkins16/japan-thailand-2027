@@ -436,7 +436,7 @@ body.dark .countdown-unit-num { color: var(--sakura); }
   overflow: hidden;
   transition: max-height 0.35s cubic-bezier(0.4,0,0.2,1);
 }
-.day-card.open .day-body { max-height: 1600px; }
+.day-card.open .day-body { max-height: 2000px; }
 .day-events-inner {
   border-top: 1px solid var(--line);
   padding: 4px 0;
@@ -961,6 +961,8 @@ button.map-stop { width: 100%; text-align: left; font-family: var(--font-body); 
 .route-leg, .step-leg { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; font-size: 13px; color: var(--ink2); text-decoration: none; }
 .route-leg { margin-left: 22px; padding: 4px 10px 4px 25px; border-left: 2px dotted var(--ink3); }
 .leg-go { flex: none; font-weight: 600; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.route-gmaps { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+.route-hint { font-size: 12px; line-height: 1.5; color: var(--ink2); margin: 8px 0 0; }
 .step-legs { margin-top: 14px; }
 .step-legs-head { font-size: 12px; color: var(--ink2); }
 .route-row.active { background: var(--bg2); border-radius: 12px; }
@@ -1624,7 +1626,7 @@ function buildItinerary() {
           <div class="day-chevron">▾</div>
         </div>
         <div class="day-body">
-          <div class="day-events-inner">${events}<button type="button" class="route-btn" data-route-day="${day.id}">See this day on the map</button></div>
+          <div class="day-events-inner">${events}<button type="button" class="route-btn" data-route-day="${day.id}">See this day on the map</button>${dayRouteHtml(day)}</div>
         </div>
       </div>`;
   }).join('');
@@ -2075,6 +2077,44 @@ function legLinks(i) {
     const via = mode !== 'transit' ? g.legs.slice(0, -1).map(l => at(decodeLine(l.line).pop())).join('|') : '';
     return { text, url: `https://www.google.com/maps/dir/?api=1&origin=${at(from)}&destination=${at(to)}${via ? '&waypoints=' + encodeURIComponent(via) : ''}&travelmode=${mode}` };
   });
+}
+// One Google Maps link covering the day's stops in order. Flights split the day in two. Google can't plan public
+// transport with several stops, so these open as walking or driving routes, with at most 9 stops between start and finish.
+function dayRouteLinks(day) {
+  const parts = [[]], add = (lat, lng, place) => {
+    const part = parts[parts.length - 1], last = part[part.length - 1];
+    if (last && mapGap(last, { lat, lng }) < 30) { if (place) last.place = place; } else part.push({ lat, lng, place });
+  };
+  const modes = [[]];
+  buildSteps(day).forEach(s => {
+    const legs = s.legs || [];
+    legs.forEach((l, i) => {
+      const line = decodeLine(l.line), end = line[line.length - 1];
+      if (l.mode === 'flight') { parts.push([]); modes.push([]); if (i < legs.length - 1) add(end[0], end[1], 'airport'); return; }
+      modes[modes.length - 1].push(l.mode);
+      if (i < legs.length - 1 && l.mode === legs[i + 1].mode && l.mode !== 'train') add(end[0], end[1]);
+    });
+    add(s.lat, s.lng, s.place);
+  });
+  const at = p => p.lat.toFixed(5) + ',' + p.lng.toFixed(5);
+  return parts.map((pts, n) => {
+    while (pts.length > 11) { // drop the stop closest to the one before it
+      let k = 1;
+      for (let i = 2; i < pts.length - 1; i++) if (mapGap(pts[i - 1], pts[i]) < mapGap(pts[k - 1], pts[k])) k = i;
+      pts.splice(k, 1);
+    }
+    if (pts.length < 2) return null;
+    const walks = modes[n].filter(m => m === 'walk').length, mode = walks * 2 > modes[n].length && !modes[n].includes('car') ? 'walking' : 'driving';
+    const via = pts.slice(1, -1).map(at).join('|');
+    return { pts, mode, url: `https://www.google.com/maps/dir/?api=1&origin=${at(pts[0])}&destination=${at(pts[pts.length - 1])}${via ? '&waypoints=' + encodeURIComponent(via) : ''}&travelmode=${mode}` };
+  }).filter(Boolean);
+}
+function mapGap(a, b) { return Math.hypot((a.lat - b.lat) * 111000, (a.lng - b.lng) * 111000 * Math.cos(a.lat * Math.PI / 180)); }
+function dayRouteHtml(day) {
+  const links = dayRouteLinks(day);
+  if (!links.length) return '';
+  return links.map((l, i) => `<a class="route-btn route-gmaps" href="${l.url}" target="_blank" rel="noopener">${links.length > 1 ? (i ? 'Route after the flight' : 'Route before the flight') : 'Whole day route'} in Google Maps ↗</a>`).join('')
+    + `<p class="route-hint">Opens as a ${[...new Set(links.map(l => l.mode))].join(' or ')} route. For trains and boats, use the links between stops on the map page.</p>`;
 }
 function legLinksHtml(i, cls, lead) {
   const prev = mapSteps[i - 1], s = mapSteps[i];
